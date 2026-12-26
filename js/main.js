@@ -31,27 +31,6 @@ function playersPool() {
   return state.players.map((p) => ({ name: p.name, team: p.team, color1: p.color1, color2: p.color2 }));
 }
 
-function findMatch(matchId) {
-  const pools = [];
-  if (state.round1) {
-    pools.push(state.round1.matches);
-    if (state.round1.repechageMatch) pools.push([state.round1.repechageMatch]);
-  }
-  if (state.round2) {
-    pools.push(state.round2.matches);
-    if (state.round2.byeDuelMatch) pools.push([state.round2.byeDuelMatch]);
-  }
-  if (state.knockout) {
-    for (const r of state.knockout.rounds) pools.push(r.matches);
-    if (state.knockout.thirdPlace) pools.push([state.knockout.thirdPlace]);
-  }
-  for (const pool of pools) {
-    const found = pool.find((m) => m.id === matchId);
-    if (found) return found;
-  }
-  return null;
-}
-
 function playerRef(id) {
   const p = S.getPlayer(state, id);
   return p ? { name: p.name, team: p.team, color1: p.color1, color2: p.color2 } : { name: '?', team: '', color1: '#ff7a1a', color2: '#1a1a22' };
@@ -59,7 +38,11 @@ function playerRef(id) {
 
 async function revealRound1() {
   const r1 = state.round1;
-  const items = r1.matches.map((m, i) => ({
+  // No todos contra todos só a rodada de abertura é revelada confronto a
+  // confronto: animar a tabela inteira seriam 10 sorteios com 5 jogadores.
+  const rr = S.isRoundRobin(state);
+  const opening = rr ? S.roundRobinRounds(state)[0] : null;
+  const items = (rr ? opening.matches : r1.matches).map((m, i) => ({
     kind: 'match',
     title: `Confronto ${i + 1}`,
     player1: playerRef(m.player1Id),
@@ -68,7 +51,10 @@ async function revealRound1() {
   if (r1.byePlayerId) {
     items.push({ kind: 'bye', title: 'Folga da rodada', player: playerRef(r1.byePlayerId) });
   }
-  await runDrawAnimation({ items, playersPool: playersPool(), caption: 'Sorteio · Rodada 1' });
+  if (rr) {
+    opening.restingIds.forEach((id) => items.push({ kind: 'bye', title: 'Descansa na 1ª rodada', player: playerRef(id) }));
+  }
+  await runDrawAnimation({ items, playersPool: playersPool(), caption: rr ? 'Sorteio · Rodada de abertura' : 'Sorteio · Rodada 1' });
   mutate((s) => (s.reveal.round1 = true));
 }
 
@@ -210,13 +196,25 @@ appEl.addEventListener('click', (e) => {
       break;
 
     case 'set-group-rounds': {
-      const rounds = Number(btn.dataset.value);
+      const rounds = btn.dataset.value === 'rr' ? 'rr' : Number(btn.dataset.value);
       // Ao entrar na rodada única, a repescagem vira o padrão pro número ímpar
       // (é a razão de ela existir: o folguista joga em vez de ganhar de graça).
       const extra = rounds === 1 ? { oddHandling: 'repechage' } : {};
       mutate((s) => S.setConfig(s, { groupRounds: rounds, ...extra }));
       break;
     }
+
+    case 'set-group-turns':
+      mutate((s) => S.setConfig(s, { groupTurns: Number(btn.dataset.value) }));
+      break;
+
+    case 'set-semi-legs':
+      mutate((s) => S.setConfig(s, { semiLegs: Number(btn.dataset.value) }));
+      break;
+
+    case 'set-final-legs':
+      mutate((s) => S.setConfig(s, { finalLegs: Number(btn.dataset.value) }));
+      break;
 
     case 'cancel-repechage':
       if (confirm('Isso reabre a rodada para corrigir placares e descarta a repescagem já definida (inclusive o placar dela, se houver). O sorteio de desempate não é refeito. Continuar?')) {
@@ -267,11 +265,11 @@ appEl.addEventListener('click', (e) => {
 
     case 'open-score': {
       const matchId = btn.dataset.matchId;
-      const m = findMatch(matchId);
+      const m = S.findMatchAnywhere(state, matchId);
       if (!m) break;
       openScoreModal(m, S.playerLabel(state, m.player1Id), S.playerLabel(state, m.player2Id), (result) => {
         mutate((s) => S.setMatchResult(s, matchId, result));
-      });
+      }, S.tieOfLeg(state, m));
       break;
     }
 

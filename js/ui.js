@@ -62,7 +62,7 @@ export function wireColorInputs(root) {
 function scoreText(m) {
   if (m.score1 == null || m.score2 == null) return '–  x  –';
   let t = `${m.score1} x ${m.score2}`;
-  if (m.score1 === m.score2 && m.hasPens && m.pen1 != null) {
+  if (m.hasPens && m.pen1 != null) {
     t += ` <span class="pens">(pên. ${m.pen1} x ${m.pen2})</span>`;
   }
   return t;
@@ -111,6 +111,32 @@ function matchCard(state, m, opts = {}) {
     </div>`;
 }
 
+// ---------- Todos contra todos ----------
+function roundRobinHtml(state, opts = {}) {
+  let rounds = S.roundRobinRounds(state);
+  const total = rounds.length;
+  const { turns } = state.round1;
+  // No telão a tabela inteira não cabe na tela: mostra da rodada atual em diante.
+  if (opts.window) {
+    const current = rounds.findIndex((r) => !r.matches.every((m) => E.isMatchComplete(m)));
+    const start = current === -1 ? total : current;
+    rounds = rounds.slice(Math.max(0, Math.min(start, total - opts.window))).slice(0, opts.window);
+  }
+  return rounds
+    .map((r) => {
+      const turn = turns === 2 ? ` · ${r.turn === 1 ? 'ida' : 'volta'}` : '';
+      const rest = r.restingIds.length
+        ? ` <span class="rr-rest">🌙 ${r.restingIds.map((id) => esc(playerNameOf(state, id))).join(', ')} descansa</span>`
+        : '';
+      return `
+        <div class="rr-round">
+          <div class="recap-block-title">Rodada ${r.number} de ${total}${turn}${rest}</div>
+          <div class="match-grid ${opts.gridClass || ''}">${r.matches.map((m) => matchCard(state, m, { readonly: opts.readonly })).join('')}</div>
+        </div>`;
+    })
+    .join('');
+}
+
 function byeCard(state, playerId, cfg) {
   if (!playerId) return '';
   const label = S.playerLabel(state, playerId);
@@ -135,13 +161,17 @@ function queueVisible(state) {
   return state.phase === 'round2' || state.phase === 'knockout';
 }
 
+function legTag(m) {
+  return m.leg ? ` <span>(${m.leg === 1 ? 'ida' : 'volta'})</span>` : '';
+}
+
 export function renderQueue(state) {
   const { current, upcoming } = S.getQueueInfo(state);
   const currentHtml = current.length
-    ? current.map((m) => `<div class="queue-current">🎮 ${esc(S.playerLabel(state, m.player1Id))} <span>vs</span> ${esc(S.playerLabel(state, m.player2Id))}</div>`).join('')
+    ? current.map((m) => `<div class="queue-current">🎮 ${esc(S.playerLabel(state, m.player1Id))} <span>vs</span> ${esc(S.playerLabel(state, m.player2Id))}${legTag(m)}</div>`).join('')
     : `<div class="queue-current empty">Nenhuma partida em jogo agora</div>`;
   const upcomingHtml = upcoming.length
-    ? upcoming.map((m, i) => `<li><span class="q-idx">${i + 1}</span> ${esc(S.playerLabel(state, m.player1Id))} <span>vs</span> ${esc(S.playerLabel(state, m.player2Id))}</li>`).join('')
+    ? upcoming.map((m, i) => `<li><span class="q-idx">${i + 1}</span> ${esc(S.playerLabel(state, m.player1Id))} <span>vs</span> ${esc(S.playerLabel(state, m.player2Id))}${legTag(m)}</li>`).join('')
     : '<li class="empty">Sem partidas pendentes na fila</li>';
   return `
     <div class="queue-panel">
@@ -190,7 +220,7 @@ function tickerByeItem(state, playerId, tag) {
 export function buildTickerItems(state) {
   const items = [];
   if (state.reveal.round1 && state.round1) {
-    state.round1.matches.forEach((m) => items.push(tickerMatchItem(state, m, 'R1')));
+    state.round1.matches.forEach((m) => items.push(tickerMatchItem(state, m, `R${m.round || 1}`)));
     if (state.round1.byePlayerId) items.push(tickerByeItem(state, state.round1.byePlayerId, 'R1'));
   }
   if (state.round2) {
@@ -201,7 +231,10 @@ export function buildTickerItems(state) {
   if (state.knockout) {
     const lastIdx = state.knockout.rounds.length - 1;
     state.knockout.rounds.forEach((r, i) => {
-      r.matches.forEach((m) => items.push(tickerMatchItem(state, m, r.name)));
+      r.matches.forEach((m) => {
+        if (!m.legs) items.push(tickerMatchItem(state, m, r.name));
+        else m.legs.forEach((l) => items.push(tickerMatchItem(state, l, `${r.name} · ${l.leg === 1 ? 'ida' : 'volta'}`)));
+      });
       if (i === lastIdx && state.knockout.thirdPlace) {
         items.push(tickerMatchItem(state, state.knockout.thirdPlace, '3º lugar'));
       }
@@ -340,6 +373,18 @@ function matchEstimateCornerHtml(state) {
   return `<div class="match-estimate" title="Estimativa de partidas com as opções atuais (grupos: ${est.group} · mata-mata: ${est.knockout})">${til}${est.total} partida${est.total === 1 ? '' : 's'} no total</div>`;
 }
 
+function legsFieldHtml(label, action, value, hint = '') {
+  return `
+      <div class="field">
+        <label>${label}</label>
+        <div class="segmented">
+          <button type="button" class="seg-btn ${value === 1 ? 'active' : ''}" data-action="${action}" data-value="1">Jogo único</button>
+          <button type="button" class="seg-btn ${value === 2 ? 'active' : ''}" data-action="${action}" data-value="2">Ida e volta</button>
+        </div>
+        ${hint}
+      </div>`;
+}
+
 function renderConfigScreen(state) {
   const n = state.players.length;
   const canDirectKnockout = E.isPowerOfTwo(n);
@@ -373,12 +418,27 @@ function renderConfigScreen(state) {
           <div class="segmented">
             <button type="button" class="seg-btn ${cfg.groupRounds === 2 ? 'active' : ''}" data-action="set-group-rounds" data-value="2">2 rodadas</button>
             <button type="button" class="seg-btn ${cfg.groupRounds === 1 ? 'active' : ''}" data-action="set-group-rounds" data-value="1">Rodada única</button>
+            <button type="button" class="seg-btn ${cfg.groupRounds === 'rr' ? 'active' : ''}" data-action="set-group-rounds" data-value="rr">Todos contra todos</button>
           </div>
           <p class="hint">
             <strong>2 rodadas:</strong> todo mundo joga pelo menos 2 partidas antes do corte. A segunda rodada pareia por colocação (1º x último), então a classificação tem mais informação.<br/>
-            <strong>Rodada única:</strong> 1 jogo por pessoa e o corte sai direto dali — noite bem mais curta, mas quem perde o primeiro jogo já está fora da disputa por vaga.
+            <strong>Rodada única:</strong> 1 jogo por pessoa e o corte sai direto dali — noite bem mais curta, mas quem perde o primeiro jogo já está fora da disputa por vaga.<br/>
+            <strong>Todos contra todos:</strong> cada um enfrenta todos os outros. É o mais justo, mas o número de jogos cresce rápido: 10 com 5 jogadores, 28 com 8.
           </p>
         </div>
+
+        ${
+          cfg.groupRounds === 'rr'
+            ? `<div class="field">
+          <label>Confrontos do todos contra todos</label>
+          <div class="segmented">
+            <button type="button" class="seg-btn ${cfg.groupTurns === 1 ? 'active' : ''}" data-action="set-group-turns" data-value="1">Só ida</button>
+            <button type="button" class="seg-btn ${cfg.groupTurns === 2 ? 'active' : ''}" data-action="set-group-turns" data-value="2">Ida e volta</button>
+          </div>
+          <p class="hint">Cada jogador faz <strong>${(n - 1) * cfg.groupTurns} jogos</strong> na fase de grupos.${isOdd ? ' A cada rodada uma pessoa descansa, sem ganhar nem perder pontos.' : ''}</p>
+        </div>`
+            : ''
+        }
 
         <div class="field">
           <label>Corte pro mata-mata</label>
@@ -391,7 +451,7 @@ function renderConfigScreen(state) {
           </div>
         </div>
 
-        ${isOdd ? oddHandlingFieldHtml(cfg, n) : ''}
+        ${isOdd && cfg.groupRounds !== 'rr' ? oddHandlingFieldHtml(cfg, n) : ''}
 
         ${
           cfg.groupRounds === 2 && !(isOdd && cfg.oddHandling === 'duel')
@@ -411,6 +471,9 @@ function renderConfigScreen(state) {
       `
           : `<p class="hint">Mata-mata direto: chaveamento por sorteio aleatório simples, sem fase de grupos.</p>`
       }
+
+      ${legsFieldHtml('Semifinais', 'set-semi-legs', cfg.semiLegs)}
+      ${legsFieldHtml('Final', 'set-final-legs', cfg.finalLegs, '<p class="hint">Em ida e volta, passa quem somar mais gols nos dois jogos. Se a soma empatar, pênaltis no fim da volta. Gol fora não tem peso extra.</p>')}
 
       <div class="field">
         <label class="checkbox">
@@ -441,7 +504,7 @@ function renderRoundReveal(caption, actionName, extra = '') {
 // principal fica só com os confrontos — esses ajustes são exceção, não rotina.
 function settingsIconHtml(state) {
   if (!hasRoundSettings(state)) return '';
-  return `<button type="button" class="btn-icon-standings" data-action="open-settings-modal" title="Configurações da rodada (corte, número ímpar, jogador atrasado)">⚙</button>`;
+  return `<button type="button" class="btn-icon-standings" data-action="open-settings-modal" title="Configurações da rodada (corte, ida e volta, jogador atrasado)">⚙</button>`;
 }
 
 function hasRoundSettings(state) {
@@ -449,19 +512,18 @@ function hasRoundSettings(state) {
   // encaixar atrasado. Qualquer um dos três muda a classificação em que o
   // desafiado foi escolhido, deixando a repescagem apontando pro lugar errado.
   if (state.round1 && state.round1.repechageMatch) return false;
-  if (S.availableCutoffSizes(state).length > 1) return true;
-  if (state.phase === 'round1' && state.round1 && state.round1.byePlayerId) return true;
-  return S.canAddLatePlayer(state);
+  return true;
 }
 
 function renderRound1(state) {
-  if (!state.reveal.round1) return renderRoundReveal('Sorteio da Rodada 1', 'reveal-round1', settingsIconHtml(state));
+  const rr = S.isRoundRobin(state);
+  if (!state.reveal.round1) return renderRoundReveal(rr ? 'Sorteio da tabela' : 'Sorteio da Rodada 1', 'reveal-round1', settingsIconHtml(state));
   const r1 = state.round1;
   const bye = byeCard(state, r1.byePlayerId, state.config);
   const roundDone = r1.matches.every((m) => E.isMatchComplete(m));
   // No formato de rodada única a R1 é a fase de grupos inteira, então ela vai
   // direto pro corte em vez de abrir a Rodada 2.
-  const single = state.config.groupRounds === 1;
+  const single = rr || state.config.groupRounds === 1;
 
   // Três estados possíveis do botão quando há repescagem: ainda falta jogar a
   // rodada, falta definir/jogar a repescagem, ou está tudo pronto pro corte.
@@ -489,7 +551,13 @@ function renderRound1(state) {
   // feito na frente de todo mundo e o desafiado já foi anunciado. Corrigir um
   // erro de digitação continua possível, mas exige reabrir a rodada de forma
   // explícita — nada muda em silêncio depois do que a sala viu.
-  const cards = r1.matches.map((m) => matchCard(state, m, { readonly: !!rep })).join('');
+  const cards = rr
+    ? roundRobinHtml(state)
+    : `<div class="match-grid">${r1.matches.map((m) => matchCard(state, m, { readonly: !!rep })).join('')}</div>`;
+  const played = r1.matches.filter((m) => E.isMatchComplete(m)).length;
+  const title = rr
+    ? `Todos contra todos <span class="muted">· ${played} de ${r1.matches.length} jogos</span>`
+    : `${single ? 'Rodada única' : 'Rodada 1'} <span class="muted">· sorteio aleatório</span>`;
 
   const repCard = rep
     ? `<div class="repechage-block">
@@ -503,9 +571,9 @@ function renderRound1(state) {
 
   return `
     <section class="panel">
-      <h2>${single ? 'Rodada única' : 'Rodada 1'} <span class="muted">· sorteio aleatório</span> ${settingsIconHtml(state)}</h2>
+      <h2>${title} ${settingsIconHtml(state)}</h2>
       ${bye}
-      <div class="match-grid">${cards}</div>
+      ${cards}
       ${repCard}
       <button class="btn btn-primary btn-lg" data-action="${action}" ${enabled ? '' : 'disabled'}>
         ${label}
@@ -667,7 +735,9 @@ export function finalStandingsModalHtml(state) {
   const { ranked, size } = state.cutoffResult;
   const r1 = state.round1;
   const r2 = state.round2; // null no formato de rodada única
-  const r1Cards = r1.matches.map((m) => matchCard(state, m, { readonly: true })).join('');
+  const r1Cards = r1.roundRobin
+    ? roundRobinHtml(state, { readonly: true })
+    : `<div class="match-grid">${r1.matches.map((m) => matchCard(state, m, { readonly: true })).join('')}</div>`;
   const r2Block = r2
     ? `<div class="recap-block">
         <div class="recap-block-title">Rodada 2</div>
@@ -689,9 +759,9 @@ export function finalStandingsModalHtml(state) {
   return `
     <h3>Fase de grupos · como terminou</h3>
     <div class="recap-block">
-      <div class="recap-block-title">${r2 ? 'Rodada 1' : 'Rodada única'}</div>
+      <div class="recap-block-title">${r2 ? 'Rodada 1' : r1.roundRobin ? 'Todos contra todos' : 'Rodada única'}</div>
       ${byeCard(state, r1.byePlayerId, state.config)}
-      <div class="match-grid">${r1Cards}</div>
+      ${r1Cards}
     </div>
     ${r2Block}
     ${repBlock}
@@ -705,7 +775,7 @@ function renderCutoffScreen(state) {
   const { ranked, size } = state.cutoffResult;
   const cfg = state.config;
   const modeLabel =
-    cfg.groupRounds === 1 ? 'Rodada única' : cfg.classification === 'sum' ? 'Soma R1 + R2' : 'Só R2 conta';
+    S.isRoundRobin(state) ? 'Todos contra todos' : cfg.groupRounds === 1 ? 'Rodada única' : cfg.classification === 'sum' ? 'Soma R1 + R2' : 'Só R2 conta';
   return `
     <section class="panel">
       <h2>Classificação final da fase de grupos</h2>
@@ -767,8 +837,49 @@ function bracketCardHtml(state, m, readonly) {
     </div>`;
 }
 
+// Confronto de ida e volta: uma linha por jogador com ida, volta e soma.
+function tieCardHtml(state, tie, readonly) {
+  const [ida, volta] = tie.legs;
+  const winnerSide = tie.status === 'done' ? E.matchPoints(tie).winnerSide : null;
+  const row = (side) => {
+    const key = `score${side}`;
+    const playerId = tie[`player${side}Id`];
+    const total = ida[key] == null ? null : ida[key] + (volta[key] ?? 0);
+    return `
+      <div class="mc-row ${winnerSide === side ? 'winner' : ''}">
+        ${colorRibbon(S.getPlayer(state, playerId) || {})}
+        <span class="mc-name" title="${esc(S.playerLabel(state, playerId))}">${esc(playerNameOf(state, playerId))}</span>
+        <span class="tie-cell">${ida[key] ?? '–'}</span>
+        <span class="tie-cell">${volta[key] ?? '–'}</span>
+        <span class="tie-cell mc-score">${total ?? '–'}</span>
+      </div>`;
+  };
+  // A volta só libera depois da ida, senão não dá pra saber se vai a pênaltis.
+  const idaDone = E.isMatchComplete(ida);
+  const next = idaDone ? volta : ida;
+  const nextName = idaDone ? 'volta' : 'ida';
+  const btn = (action, m, label, cls) => `<button class="btn ${cls} btn-sm" data-action="${action}" data-match-id="${m.id}">${label}</button>`;
+  const controls = readonly
+    ? ''
+    : `<div class="bracket-card-foot">
+        ${idaDone ? btn('open-score', ida, 'Editar ida', 'btn-ghost') : ''}
+        ${next.status === 'pending' ? btn('mark-playing', next, 'Em jogo', 'btn-ghost') : ''}
+        ${btn('open-score', next, `${next.status === 'done' ? 'Editar' : 'Placar'} ${nextName}`, 'btn-primary')}
+      </div>`;
+  return `
+    <div class="bracket-card ${tie.status}">
+      <div class="tie-head"><span class="tie-cell">Ida</span><span class="tie-cell">Volta</span><span class="tie-cell">Soma</span></div>
+      ${row(1)}
+      ${row(2)}
+      ${pensLineHtml(tie)}
+      ${S.tieNeedsPens(tie) ? '<div class="mc-pens">Soma empatada: lance os pênaltis na volta.</div>' : ''}
+      ${controls}
+    </div>`;
+}
+
 function bracketSlotHtml(state, m, readonly) {
   if (!m) return `<div class="bracket-tbd">A definir</div>`;
+  if (m.legs) return tieCardHtml(state, m, readonly);
   return bracketCardHtml(state, m, readonly);
 }
 
@@ -925,7 +1036,7 @@ export function rulesModalHtml() {
               <li>Pontos totais</li>
               <li>Saldo de gols <strong>no tempo normal</strong></li>
               <li>Gols marcados no tempo normal</li>
-              <li>Confronto direto (se os dois jogaram entre si)</li>
+              <li>Confronto direto (se os dois jogaram entre si; com 3 ou mais empatados, valem os pontos só dos jogos entre eles)</li>
               <li>Saldo de gols nos pênaltis</li>
               <li>Gols marcados nos pênaltis</li>
               <li>Sorteio</li>
@@ -938,9 +1049,9 @@ export function rulesModalHtml() {
       <div class="rules-section">
         <div class="rules-section-title">Tempo de jogo</div>
         <ol class="rules-list" start="6">
-          <li>Rodadas 1 e 2 (se houver fase de grupos): <strong>4 minutos</strong> por tempo.</li>
+          <li>Fase de grupos (se houver): <strong>4 minutos</strong> por tempo.</li>
           <li>A partir das quartas de final: <strong>5 minutos</strong> por tempo.</li>
-          <li>Empatou depois do tempo normal → <strong>pênaltis</strong>.</li>
+          <li>Empatou depois do tempo normal → <strong>pênaltis</strong>. Em confronto de ida e volta, só há pênaltis se a <strong>soma dos dois jogos</strong> empatar, no fim da volta.</li>
         </ol>
       </div>
 
@@ -1033,12 +1144,15 @@ function renderTelao(state) {
     content = `<section class="panel telao-wait"><h1>Aguardando início do campeonato…</h1><p>${state.players.length} jogadores cadastrados</p></section>`;
   } else if (state.phase === 'round1' || state.phase === 'round2') {
     const round = state.phase === 'round1' ? state.round1 : state.round2;
-    const title = state.phase === 'round1' ? 'Rodada 1' : 'Rodada 2';
+    const rr = S.isRoundRobin(state);
+    const title = rr ? 'Todos contra todos' : state.phase === 'round1' ? 'Rodada 1' : 'Rodada 2';
     if (state.phase === 'round1' && !state.reveal.round1) {
       content = `<section class="panel telao-wait"><h1>${title}</h1><p>Sorteio em andamento no telão do organizador…</p></section>`;
     } else {
-      const cards = round.matches.map((m) => matchCard(state, m, { readonly: true })).join('');
-      content = `<section class="panel"><h1>${title}</h1><div class="match-grid telao-grid">${cards}</div></section>`;
+      const cards = rr
+        ? roundRobinHtml(state, { readonly: true, window: 3, gridClass: 'telao-grid' })
+        : `<div class="match-grid telao-grid">${round.matches.map((m) => matchCard(state, m, { readonly: true })).join('')}</div>`;
+      content = `<section class="panel"><h1>${title}</h1>${cards}</section>`;
     }
   } else if (state.phase === 'cutoff') {
     content = `<section class="panel"><h1>Classificação final</h1>${standingsTable(state, state.cutoffResult.ranked, state.cutoffResult.size)}</section>`;

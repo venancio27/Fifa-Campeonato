@@ -35,12 +35,18 @@ export function openInfoModal(bodyHtml) {
   });
 }
 
-export function openScoreModal(match, label1, label2, onSave) {
+// tie: o confronto de ida e volta a que a partida pertence, se for o caso. Nele
+// um jogo pode terminar empatado; os pênaltis só aparecem na volta, quando a
+// soma dos dois jogos empata.
+export function openScoreModal(match, label1, label2, onSave, tie = null) {
+  const ida = tie && match.leg === 2 ? tie.legs[0] : null;
+  const title = tie ? `Placar do jogo de ${match.leg === 1 ? 'ida' : 'volta'}` : 'Placar da partida';
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   overlay.innerHTML = `
     <div class="modal-card">
-      <h3>Placar da partida</h3>
+      <h3>${title}</h3>
+      ${ida ? `<p class="hint">Lance só os gols da volta. A ida foi ${ida.score1} x ${ida.score2}.</p>` : ''}
       <div class="score-form">
         <div class="score-field">
           <label>${label1}</label>
@@ -53,7 +59,7 @@ export function openScoreModal(match, label1, label2, onSave) {
         </div>
       </div>
       <div class="pens-section" id="pens-section" hidden>
-        <p class="hint">Empate no tempo normal — registre os pênaltis:</p>
+        <p class="hint">${tie ? 'Agregado empatado' : 'Empate no tempo normal'} — registre os pênaltis:</p>
         <div class="score-form">
           <div class="score-field">
             <label>Pên. ${label1}</label>
@@ -83,7 +89,11 @@ export function openScoreModal(match, label1, label2, onSave) {
   const errorEl = overlay.querySelector('#modal-error');
 
   function isTied() {
-    return s1.value !== '' && s2.value !== '' && Number(s1.value) === Number(s2.value);
+    if (s1.value === '' || s2.value === '') return false;
+    if (tie && match.leg === 1) return false;
+    const base1 = ida ? ida.score1 : 0;
+    const base2 = ida ? ida.score2 : 0;
+    return base1 + Number(s1.value) === base2 + Number(s2.value);
   }
   function syncPensVisibility() {
     pensSection.hidden = !isTied();
@@ -118,9 +128,9 @@ export function openScoreModal(match, label1, label2, onSave) {
     let hasPens = false;
     let pen1 = null;
     let pen2 = null;
-    if (score1 === score2) {
+    if (isTied()) {
       if (p1.value === '' || p2.value === '') {
-        errorEl.textContent = 'Empate exige o placar dos pênaltis.';
+        errorEl.textContent = tie ? 'Agregado empatado exige o placar dos pênaltis.' : 'Empate exige o placar dos pênaltis.';
         errorEl.hidden = false;
         return;
       }
@@ -246,11 +256,23 @@ function configSectionsHtml(state) {
       </div>`);
   }
 
+  for (const [key, label] of [['semiLegs', 'Semifinais'], ['finalLegs', 'Final']]) {
+    parts.push(`
+      <div class="field">
+        <label>${label}</label>
+        <div class="segmented small">
+          ${segBtnHtml(key, 1, 'Jogo único', cfg[key] === 1)}
+          ${segBtnHtml(key, 2, 'Ida e volta', cfg[key] === 2)}
+        </div>
+      </div>`);
+  }
+
   return parts.join('') || '<p class="hint">Nada pra ajustar nesta fase.</p>';
 }
 
 function lateSectionHtml(state) {
   if (!S.canAddLatePlayer(state)) return '';
+  const rr = S.isRoundRobin(state);
   return `
     <div class="field">
       <label>🏃 Jogador chegou atrasado?</label>
@@ -259,9 +281,9 @@ function lateSectionHtml(state) {
         <input type="text" name="team" placeholder="Time do FIFA" autocomplete="off" />
         ${colorFieldHtml('color1', 'Cor 1', '#ff7a1a')}
         ${colorFieldHtml('color2', 'Cor 2', '#1a1a22')}
-        <button type="submit" class="btn btn-primary">Encaixar na Rodada 1</button>
+        <button type="submit" class="btn btn-primary">${rr ? 'Encaixar na tabela' : 'Encaixar na Rodada 1'}</button>
       </form>
-      <p class="hint">Se já havia folguista, ele encara o recém-chegado num confronto real. Se não havia, o recém-chegado vira o folguista da rodada.</p>
+      <p class="hint">${rr ? 'O recém-chegado enfrenta todo mundo. Os placares já lançados ficam; a ordem dos jogos é refeita.' : 'Se já havia folguista, ele encara o recém-chegado num confronto real. Se não havia, o recém-chegado vira o folguista da rodada.'}</p>
     </div>`;
 }
 
