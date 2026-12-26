@@ -25,6 +25,54 @@ function freshMatch(pair, extra = {}) {
   };
 }
 
+// Confronto do mata-mata. Em ida e volta, ele é uma partida cujo placar é o
+// AGREGADO dos dois jogos (em legs): vencedor, avanço de fase e campeão são
+// lidos daqui, sem precisar saber quantos jogos o confronto teve.
+function freshKnockoutMatch(state, pair, size) {
+  const m = freshMatch(pair);
+  if (knockoutLegs(state.config, size) === 2) {
+    m.legs = [freshMatch(pair, { leg: 1 }), freshMatch(pair, { leg: 2 })];
+  }
+  return m;
+}
+
+function knockoutLegs(cfg, size) {
+  if (size === 4) return cfg.semiLegs;
+  if (size === 2) return cfg.finalLegs;
+  return 1;
+}
+
+// Recalcula o agregado a partir dos dois jogos. Os pênaltis são batidos no fim
+// da volta, então moram nela e só valem se o agregado empatar.
+function syncTie(tie) {
+  const [ida, volta] = tie.legs;
+  const played = E.isMatchComplete(ida) && E.isMatchComplete(volta);
+  tie.score1 = played ? ida.score1 + volta.score1 : null;
+  tie.score2 = played ? ida.score2 + volta.score2 : null;
+  const tied = played && tie.score1 === tie.score2;
+  if (played && !tied) Object.assign(volta, { hasPens: false, pen1: null, pen2: null, status: 'done' });
+  tie.hasPens = tied && volta.hasPens;
+  tie.pen1 = tie.hasPens ? volta.pen1 : null;
+  tie.pen2 = tie.hasPens ? volta.pen2 : null;
+  // Corrigir a ida pode empatar o agregado depois da volta lançada: a volta
+  // reabre, porque agora faltam os pênaltis.
+  if (tied && !E.isMatchComplete(tie) && volta.status === 'done') volta.status = 'playing';
+  if (E.isMatchComplete(tie)) tie.status = 'done';
+  else tie.status = tie.legs.some((l) => l.status === 'playing') ? 'playing' : 'pending';
+}
+
+function knockoutTies(state) {
+  return state.knockout ? state.knockout.rounds.flatMap((r) => r.matches).filter((m) => m.legs) : [];
+}
+
+export function tieOfLeg(state, leg) {
+  return knockoutTies(state).find((t) => t.legs.includes(leg)) || null;
+}
+
+export function tieNeedsPens(tie) {
+  return tie.score1 != null && tie.score1 === tie.score2 && !E.isMatchComplete(tie);
+}
+
 function byeEntry(byePlayerId, byePoints) {
   return { bye: true, byePlayerId, byePointsOverride: byePoints, status: 'done' };
 }
@@ -36,7 +84,10 @@ export function createInitialState() {
     config: {
       cutoffSize: 8,
       directKnockout: false,
-      groupRounds: 2, // 2 = Rodada 1 + Rodada 2 | 1 = rodada única por sorteio
+      groupRounds: 2, // 2 = Rodada 1 + Rodada 2 | 1 = rodada única por sorteio | 'rr' = todos contra todos
+      groupTurns: 1, // só no todos contra todos: 1 = só ida | 2 = ida e volta
+      semiLegs: 1, // 1 = jogo único | 2 = ida e volta
+      finalLegs: 1,
       classification: 'sum', // 'sum' | 'r2only'
       oddHandling: 'fixed', // 'fixed' | 'duel'
       fixedByePoints: 1,
@@ -125,7 +176,11 @@ function normalizeHexColor(value, fallback) {
 // pra nenhuma tela precisar lembrar de checar cada uma.
 function coerceConfig(state) {
   const cfg = state.config;
-  if (cfg.groupRounds === 1) {
+  if (cfg.groupRounds === 'rr') {
+    // Todos jogam o mesmo número de partidas: não há folga a compensar.
+    cfg.classification = 'sum';
+    cfg.oddHandling = 'fixed';
+  } else if (cfg.groupRounds === 1) {
     // Sem Rodada 2: "só R2 conta" não tem o que contar, e o duelo dos
     // folguistas precisa de dois folguistas (um por rodada) — com rodada
     // única existe no máximo um. Quem vem do duelo cai na repescagem, que é
@@ -188,6 +243,10 @@ export function addLatePlayer(state, name, team, color1, color2) {
   const trimmedName = name.trim();
   if (!trimmedName) return state;
   addPlayer(state, name, team, color1, color2);
+  if (isRoundRobin(state)) {
+    rebuildRoundRobin(state);
+    return state;
+  }
   const newPlayer = state.players[state.players.length - 1];
   const r1 = state.round1;
   if (r1.byePlayerId) {
@@ -197,6 +256,35 @@ export function addLatePlayer(state, name, team, color1, color2) {
     r1.byePlayerId = newPlayer.id;
   }
   return state;
+}
+
+// Monta a tabela do todos contra todos. Se já existe uma (alguém chegou
+// atrasado), os confrontos que ela tem são mantidos com placar e tudo — só a
+// ordem é refeita, e entram os jogos do recém-chegado.
+function rebuildRoundRobin(state) {
+  const key = (m) => [m.player1Id, m.player2Id].sort().join('|') + '#' + m.turn;
+  const existing = new Map((state.round1 ? state.round1.matches : []).map((m) => [key(m), m]));
+  const turns = state.round1 ? state.round1.turns : state.config.groupTurns;
+  const matches = E.generateRoundRobin(state.players.map((p) => p.id), turns).map((p) => {
+    const old = existing.get(key(p));
+    return old ? Object.assign(old, { round: p.round }) : freshMatch(p, { round: p.round, turn: p.turn });
+  });
+  state.round1 = { matches, byePlayerId: null, repechageMatch: null, roundRobin: true, turns };
+}
+
+// Partidas do todos contra todos agrupadas por rodada, com quem descansa.
+export function roundRobinRounds(state) {
+  const rounds = [];
+  for (const m of state.round1.matches) {
+    let r = rounds.find((x) => x.number === m.round);
+    if (!r) rounds.push((r = { number: m.round, turn: m.turn, matches: [] }));
+    r.matches.push(m);
+  }
+  for (const r of rounds) {
+    const playing = new Set(r.matches.flatMap((m) => [m.player1Id, m.player2Id]));
+    r.restingIds = state.players.map((p) => p.id).filter((id) => !playing.has(id));
+  }
+  return rounds;
 }
 
 export function updatePlayer(state, playerId, fields) {
@@ -267,7 +355,7 @@ export function startTournament(state) {
     for (let i = 0; i < shuffled.length; i += 2) {
       pairs.push({ player1Id: shuffled[i], player2Id: shuffled[i + 1] });
     }
-    const matches = pairs.map((p) => freshMatch(p));
+    const matches = pairs.map((p) => freshKnockoutMatch(state, p, n));
     state.knockout = {
       size: n,
       rounds: [{ name: E.bracketStageName(n), size: n, matches }],
@@ -278,8 +366,13 @@ export function startTournament(state) {
     return state;
   }
 
-  const { matches, byePlayerId } = E.generateRound1(ids);
-  state.round1 = { matches: matches.map((p) => freshMatch(p)), byePlayerId, repechageMatch: null };
+  if (state.config.groupRounds === 'rr') {
+    state.round1 = null;
+    rebuildRoundRobin(state);
+  } else {
+    const { matches, byePlayerId } = E.generateRound1(ids);
+    state.round1 = { matches: matches.map((p) => freshMatch(p)), byePlayerId, repechageMatch: null };
+  }
   state.phase = 'round1';
   state.reveal.round1 = false;
   return state;
@@ -383,6 +476,11 @@ export function isGroupStageComplete(state) {
   return true;
 }
 
+// Lê da rodada já criada quando ela existe, e da configuração antes disso.
+export function isRoundRobin(state) {
+  return state.round1 ? !!state.round1.roundRobin : state.config.groupRounds === 'rr';
+}
+
 export function availableCutoffSizes(state) {
   const n = state.players.length;
   return [4, 8, 16].filter((v) => v <= n);
@@ -413,7 +511,9 @@ export function estimateMatchCount(state) {
     bracketSize = cfg.cutoffSize;
     const perRound = Math.floor(n / 2); // um folguista não joga; o resto pareia em duplas
 
-    if (cfg.groupRounds === 1) {
+    if (cfg.groupRounds === 'rr') {
+      group = ((n * (n - 1)) / 2) * cfg.groupTurns;
+    } else if (cfg.groupRounds === 1) {
       group = perRound;
       if (isOdd && cfg.oddHandling === 'repechage') group += 1; // repescagem sempre acontece (há sempre 1 folguista)
     } else {
@@ -425,10 +525,11 @@ export function estimateMatchCount(state) {
     }
   }
 
-  // Chave eliminatória simples: bracketSize-1 jogos. 3º lugar soma 1, e só
-  // existe quando há semifinal (bracketSize >= 4 — sempre verdade aqui, já
+  // Cada fase tem size/2 confrontos, de um ou dois jogos. 3º lugar soma 1, e
+  // só existe quando há semifinal (bracketSize >= 4 — sempre verdade aqui, já
   // que o mínimo pra iniciar o campeonato é 4 jogadores).
-  const knockout = Math.max(0, bracketSize - 1) + (cfg.thirdPlaceMatch && bracketSize >= 4 ? 1 : 0);
+  let knockout = cfg.thirdPlaceMatch && bracketSize >= 4 ? 1 : 0;
+  for (let size = bracketSize; size >= 2; size /= 2) knockout += (size / 2) * knockoutLegs(cfg, size);
 
   return { group, knockout, total: group + knockout, approx };
 }
@@ -580,7 +681,7 @@ export function generateBracketFromCutoff(state) {
   const topIds = state.cutoffResult.topIds;
   const size = topIds.length;
   const pairs = E.generateBracketFirstRound(topIds);
-  const matches = pairs.map((p) => freshMatch(p));
+  const matches = pairs.map((p) => freshKnockoutMatch(state, p, size));
   state.knockout = {
     size,
     rounds: [{ name: E.bracketStageName(size), size, matches }],
@@ -632,13 +733,13 @@ export function advanceKnockout(state) {
 
   const nextPairs = E.generateNextBracketRound(winners);
   const nextSize = winners.length;
-  const nextMatches = nextPairs.map((p) => freshMatch(p));
+  const nextMatches = nextPairs.map((p) => freshKnockoutMatch(state, p, nextSize));
   state.knockout.rounds.push({ name: E.bracketStageName(nextSize), size: nextSize, matches: nextMatches });
   return state;
 }
 
 // ---------- Registro de placar / fila ----------
-function findMatchAnywhere(state, matchId) {
+export function findMatchAnywhere(state, matchId) {
   const pools = [];
   if (state.round1) {
     pools.push(state.round1.matches);
@@ -649,7 +750,7 @@ function findMatchAnywhere(state, matchId) {
     if (state.round2.byeDuelMatch) pools.push([state.round2.byeDuelMatch]);
   }
   if (state.knockout) {
-    for (const r of state.knockout.rounds) pools.push(r.matches);
+    for (const r of state.knockout.rounds) pools.push(r.matches.flatMap((m) => m.legs || [m]));
     if (state.knockout.thirdPlace) pools.push([state.knockout.thirdPlace]);
   }
   for (const pool of pools) {
@@ -686,6 +787,7 @@ export function setMatchResult(state, matchId, { score1, score2, hasPens, pen1, 
   m.pen1 = hasPens ? pen1 : null;
   m.pen2 = hasPens ? pen2 : null;
   m.status = E.isMatchComplete(m) ? 'done' : 'playing';
+  if (m.leg) syncTie(tieOfLeg(state, m));
   syncRepechageTarget(state, m);
   return state;
 }
@@ -699,6 +801,7 @@ export function setMatchPlaying(state, matchId, matchListRef) {
     }
   }
   m.status = 'playing';
+  knockoutTies(state).forEach(syncTie);
   return state;
 }
 
@@ -716,7 +819,11 @@ export function getActiveMatchList(state) {
   }
   if (state.phase === 'knockout') {
     const round = currentKnockoutRound(state);
-    const list = round.matches.slice();
+    // Todas as idas antes das voltas: dá descanso entre os dois jogos do
+    // mesmo confronto.
+    const list = round.matches
+      .flatMap((m) => m.legs || [m])
+      .sort((a, b) => (a.leg || 1) - (b.leg || 1));
     if (round.size === 2 && state.knockout.thirdPlace) list.push(state.knockout.thirdPlace);
     return list;
   }

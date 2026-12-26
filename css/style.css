@@ -508,6 +508,13 @@ main.telao .bracket-round { width: 380px; }
 .bracket-card .mc-name { font-size: 0.82rem; }
 .bracket-card .mc-score { font-size: 0.95rem; }
 .bracket-card .mc-pens { margin-left: 22px; }
+/* confronto de ida e volta: colunas ida / volta / soma */
+.tie-head { display: flex; justify-content: flex-end; gap: 6px; font-size: 0.66rem; color: var(--muted); }
+.tie-cell { flex: 0 0 34px; text-align: center; color: var(--muted); }
+.bracket-card .mc-score.tie-cell { text-align: center; color: inherit; }
+main.telao .tie-cell { flex-basis: 46px; }
+main.telao .tie-head { font-size: 0.85rem; }
+.rr-rest { font-family: 'Poppins', sans-serif; font-size: 0.82rem; color: var(--muted); letter-spacing: 0; margin-left: 8px; }
 .bracket-card-foot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
 .bracket-card-foot .btn-sm { padding: 4px 9px; font-size: 0.72rem; }
 

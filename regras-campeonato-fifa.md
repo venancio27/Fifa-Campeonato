@@ -105,6 +105,23 @@ escopo deste documento.
 - Após a R2, calcula-se a classificação final do grupo (ver seção 3) e corta-se para
   o Top 8 (ou Top 4, TOP 16, se configurado).
 
+### Fase de grupos (todos contra todos)
+
+- Cada jogador enfrenta todos os outros, só ida ou ida e volta (parametrizável).
+  Total: N × (N − 1) ÷ 2 jogos, ou o dobro em ida e volta (N = 5: 10 ou 20).
+- Com N ímpar, uma pessoa descansa por rodada. Descanso não vale ponto, porque
+  todos terminam com o mesmo número de jogos.
+- A ordem é sorteada evitando que alguém jogue duas partidas seguidas (com 5
+  jogadores isso nunca acontece; com 4 é inevitável).
+- Atrasado pode entrar até o fechamento da fase: enfrenta todo mundo, e os
+  placares já lançados são mantidos.
+
+### Semifinal e final em ida e volta (opcional, uma escolha para cada fase)
+
+- Passa quem somar mais gols nos dois jogos. Soma empatada vai a pênaltis no fim
+  da volta. Gol fora não tem peso extra.
+- Quartas, oitavas e disputa de 3º lugar são sempre em jogo único.
+
 ### Mata-mata
 
 - Chaveamento pelo Top 8 (ou Top 4 ou 16) por posição: 1º x 8º, 2º x 5º... (padrão de
@@ -135,7 +152,8 @@ o mesmo.
 2. Saldo de gols **no tempo normal** (pênaltis não entram aqui — o resultado do
    pênalti já virou pontos, não deve ser contado duas vezes)
 3. Gols marcados no tempo normal
-4. Confronto direto (se os dois jogaram entre si)
+4. Confronto direto (se os dois jogaram entre si; com 3 ou mais empatados que se
+   enfrentaram todos, valem os pontos só dos jogos entre eles)
 5. Saldo de gols nos pênaltis
 6. Gols marcados nos pênaltis
 7. Sorteio

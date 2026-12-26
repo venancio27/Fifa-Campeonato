@@ -43,6 +43,8 @@ export function matchPoints(match) {
 export function isMatchComplete(match) {
   if (match.bye) return true;
   if (match.score1 == null || match.score2 == null) return false;
+  // Jogo de ida ou de volta pode terminar empatado: quem decide é o agregado.
+  if (match.leg) return true;
   if (match.score1 === match.score2) {
     return match.hasPens && match.pen1 != null && match.pen2 != null && match.pen1 !== match.pen2;
   }
@@ -122,16 +124,57 @@ export function computeStandings(playerIds, matches, { byePoints = 0 } = {}) {
   return stats;
 }
 
+// Confronto direto entre 3 ou mais empatados. Comparar de dois em dois não
+// funciona quando A venceu B, B venceu C e C venceu A: a ordem dependeria do
+// acaso. Se todos da faixa se enfrentaram (sempre, no todos contra todos), vale
+// a soma de pontos só nos jogos entre eles; quem continuar empatado é comparado
+// de novo só entre si. Faixa incompleta segue no critério de dois em dois.
+function assignHeadToHeadKeys(list) {
+  const groups = new Map();
+  for (const s of list) {
+    const key = `${s.points}|${s.gdNormal}|${s.goalsForNormal}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  const split = (group) => {
+    const pts = new Map();
+    for (const s of group) {
+      const total = group.reduce((sum, o) => sum + (o === s ? 0 : s.headToHead[o.playerId].pointsFor), 0);
+      s._h2hKey.push(total);
+      if (!pts.has(total)) pts.set(total, []);
+      pts.get(total).push(s);
+    }
+    if (pts.size === 1) return;
+    for (const sub of pts.values()) if (sub.length > 1) split(sub);
+  };
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    if (!group.every((a) => group.every((b) => a === b || a.headToHead[b.playerId]))) continue;
+    for (const s of group) s._h2hKey = [];
+    split(group);
+  }
+}
+
+function compareHeadToHead(a, b) {
+  if (a._h2hKey && b._h2hKey) {
+    const len = Math.min(a._h2hKey.length, b._h2hKey.length);
+    for (let i = 0; i < len; i++) {
+      if (a._h2hKey[i] !== b._h2hKey[i]) return b._h2hKey[i] - a._h2hKey[i];
+    }
+    return 0;
+  }
+  const h2h = a.headToHead && a.headToHead[b.playerId];
+  return h2h ? h2h.pointsAgainst - h2h.pointsFor : 0;
+}
+
 // Comparador de desempate, seção 3 das regras (ordem fixa de critérios).
 function compareStanding(a, b) {
   if (b.points !== a.points) return b.points - a.points;
   if (b.gdNormal !== a.gdNormal) return b.gdNormal - a.gdNormal;
   if (b.goalsForNormal !== a.goalsForNormal) return b.goalsForNormal - a.goalsForNormal;
 
-  const h2h = a.headToHead[b.playerId];
-  if (h2h) {
-    if (h2h.pointsFor !== h2h.pointsAgainst) return h2h.pointsAgainst - h2h.pointsFor;
-  }
+  const h2h = compareHeadToHead(a, b);
+  if (h2h) return h2h;
 
   if (b.gdPens !== a.gdPens) return b.gdPens - a.gdPens;
   if (b.goalsForPens !== a.goalsForPens) return b.goalsForPens - a.goalsForPens;
@@ -150,8 +193,7 @@ export function tiedOnlyByDraw(a, b) {
   if (a.points !== b.points) return false;
   if (a.gdNormal !== b.gdNormal) return false;
   if (a.goalsForNormal !== b.goalsForNormal) return false;
-  const h2h = a.headToHead && a.headToHead[b.playerId];
-  if (h2h && h2h.pointsFor !== h2h.pointsAgainst) return false;
+  if (compareHeadToHead(a, b) !== 0) return false;
   if (a.gdPens !== b.gdPens) return false;
   if (a.goalsForPens !== b.goalsForPens) return false;
   return true;
@@ -186,6 +228,7 @@ export function rankStandings(statsMap, saltMap = {}) {
     ...s,
     _tiebreakSalt: saltMap[s.playerId] != null ? saltMap[s.playerId] : Math.random(),
   }));
+  assignHeadToHeadKeys(list);
   list.sort(compareStanding);
   return markDrawGroups(list.map((s, i) => ({ ...s, rank: i + 1 })));
 }
@@ -207,6 +250,65 @@ export function generateRound1(playerIds) {
     matches.push({ player1Id: shuffled[i], player2Id: shuffled[i + 1] });
   }
   return { matches, byePlayerId };
+}
+
+// ---------- Todos contra todos ----------
+// Método do círculo: cada rodada tem todo mundo jogando no máximo uma vez, e
+// com número ímpar uma pessoa diferente descansa por rodada.
+function circleRounds(playerIds) {
+  const ids = playerIds.slice();
+  if (ids.length % 2 === 1) ids.push(null);
+  const n = ids.length;
+  const rounds = [];
+  for (let r = 0; r < n - 1; r++) {
+    const pairs = [];
+    for (let i = 0; i < n / 2; i++) {
+      const a = ids[i];
+      const b = ids[n - 1 - i];
+      if (a != null && b != null) pairs.push({ player1Id: a, player2Id: b });
+    }
+    rounds.push(pairs);
+    ids.splice(1, 0, ids.pop());
+  }
+  return rounds;
+}
+
+function sharesPlayer(m1, m2) {
+  if (!m1 || !m2) return false;
+  return [m1.player1Id, m1.player2Id].some((id) => id === m2.player1Id || id === m2.player2Id);
+}
+
+// Devolve a tabela inteira, na ordem de jogo: [{ player1Id, player2Id, round, turn }].
+// Com um console só, quem joga duas seguidas cansa enquanto o outro descansou —
+// então sorteia várias tabelas e fica com a que tem menos jogos seguidos da
+// mesma pessoa (com 5 jogadores dá pra zerar; com 4 é inevitável).
+export function generateRoundRobin(playerIds, turns = 1) {
+  const all = [];
+  for (let turn = 1; turn <= turns; turn++) {
+    let best = null;
+    let bestCost = Infinity;
+    for (let attempt = 0; attempt < 500 && bestCost > 0; attempt++) {
+      let prev = all[all.length - 1];
+      let cost = 0;
+      const seq = [];
+      const rounds = shuffle(circleRounds(shuffle(playerIds)));
+      rounds.forEach((pairs, r) => {
+        const left = shuffle(pairs);
+        while (left.length) {
+          const free = left.findIndex((m) => !sharesPlayer(m, prev));
+          if (free === -1) cost++;
+          prev = left.splice(Math.max(free, 0), 1)[0];
+          seq.push({ ...prev, round: (turn - 1) * rounds.length + r + 1, turn });
+        }
+      });
+      if (cost < bestCost) {
+        best = seq;
+        bestCost = cost;
+      }
+    }
+    all.push(...best);
+  }
+  return all;
 }
 
 // ---------- Rodada 2: pareamento por colocação ----------
